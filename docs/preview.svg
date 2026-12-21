@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <title>Scratchpad: a note tab in the right sidebar, ready to copy or insert into the composer</title>
+  <defs>
+    <linearGradient id="dshsp-pv-bg" x1="0" y1="0" x2="640" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F3F6FA"/>
+      <stop offset="1" stop-color="#E7EDF4"/>
+    </linearGradient>
+    <clipPath id="dshsp-pv-win"><rect x="32" y="28" width="576" height="240" rx="18"/></clipPath>
+  </defs>
+
+  <!-- backdrop -->
+  <rect width="640" height="300" rx="24" fill="url(#dshsp-pv-bg)"/>
+  <circle cx="602" cy="36" r="46" fill="#FFCD78" opacity="0.18"/>
+  <circle cx="34" cy="280" r="42" fill="#539CFA" opacity="0.12"/>
+
+  <!-- app window -->
+  <rect x="32" y="36" width="576" height="240" rx="22" fill="#0F1115" opacity="0.05"/>
+  <rect x="32" y="33" width="576" height="240" rx="20" fill="#0F1115" opacity="0.05"/>
+  <rect x="32" y="30" width="576" height="240" rx="18" fill="#FFFFFF"/>
+
+  <g transform="translate(0,2)" clip-path="url(#dshsp-pv-win)">
+    <!-- left navigation rail -->
+    <rect x="32" y="28" width="64" height="240" fill="#F7F8FA"/>
+    <line x1="96" y1="28" x2="96" y2="268" stroke="#E9EDF2" stroke-width="1"/>
+    <rect x="48" y="44" width="20" height="20" rx="6" fill="#0F1115"/>
+    <path d="M58 48.5L59.4 52.6L63.5 54L59.4 55.4L58 59.5L56.6 55.4L52.5 54L56.6 52.6Z" fill="#FFFFFF"/>
+    <rect x="48" y="84" width="32" height="6" rx="3" fill="#D5DBE3"/>
+    <rect x="42" y="102" width="44" height="22" rx="7" fill="#EBEFF4"/>
+    <rect x="50" y="110.5" width="28" height="5" rx="2.5" fill="#8A9099"/>
+    <rect x="48" y="138" width="30" height="5" rx="2.5" fill="#D5DBE3"/>
+    <rect x="48" y="158" width="26" height="5" rx="2.5" fill="#D5DBE3"/>
+    <rect x="48" y="178" width="20" height="5" rx="2.5" fill="#D5DBE3"/>
+    <circle cx="58" cy="246" r="8" fill="#DCE3EC"/>
+
+    <!-- conversation column -->
+    <rect x="116" y="48" width="90" height="7" rx="3.5" fill="#5C626A"/>
+    <circle cx="366" cy="52" r="3.2" fill="none" stroke="#9AA0A8" stroke-width="1.5"/>
+    <path d="M368.8 54.8L371 57" stroke="#9AA0A8" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="380" cy="48" r="1.2" fill="#9AA0A8"/><circle cx="380" cy="52" r="1.2" fill="#9AA0A8"/><circle cx="380" cy="56" r="1.2" fill="#9AA0A8"/>
+    <line x1="96" y1="72" x2="408" y2="72" stroke="#EEF1F5" stroke-width="1"/>
+
+    <!-- user message -->
+    <rect x="296" y="88" width="92" height="26" rx="10" fill="#EEF2F7"/>
+    <rect x="308" y="99" width="68" height="5" rx="2.5" fill="#C3CAD3"/>
+
+    <!-- assistant message -->
+    <circle cx="116" cy="136" r="8.5" fill="#4176E6"/>
+    <path d="M116 131.5L117.3 134.7L120.5 136L117.3 137.3L116 140.5L114.7 137.3L111.5 136L114.7 134.7Z" fill="#FFFFFF"/>
+    <rect x="134" y="130" width="132" height="5.5" rx="2.75" fill="#C9CFD8"/>
+    <rect x="134" y="143" width="180" height="5.5" rx="2.75" fill="#D9DEE5"/>
+    <rect x="134" y="156" width="150" height="5.5" rx="2.75" fill="#D9DEE5"/>
+    <rect x="134" y="174" width="112" height="5.5" rx="2.75" fill="#D9DEE5"/>
+    <rect x="134" y="187" width="160" height="5.5" rx="2.75" fill="#D9DEE5"/>
+
+    <!-- composer -->
+    <rect x="114" y="217" width="276" height="38" rx="13" fill="#0F1115" opacity="0.04"/>
+    <rect x="114" y="214" width="276" height="38" rx="13" fill="#FFFFFF" stroke="#D5DBE3" stroke-width="1.1"/>
+    <path d="M132 228v10M127 233h10" stroke="#8A9099" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="148" y="230.5" width="76" height="5" rx="2.5" fill="#D9DEE5"/>
+    <circle cx="368" cy="233" r="10" fill="#4176E6"/>
+    <path d="M368 238.5v-8m-3.2 3.2 3.2-3.2 3.2 3.2" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- right sidebar -->
+    <path d="M408 28H590A18 18 0 0 1 608 46V250A18 18 0 0 1 590 268H408Z" fill="#F8F9FB"/>
+    <line x1="408" y1="28" x2="408" y2="268" stroke="#E7EBF1" stroke-width="1"/>
+
+    <!-- tab strip: active Scratchpad tab + add tab + panel controls -->
+    <rect x="420" y="42" width="66" height="24" rx="7" fill="#FFFFFF" stroke="#E1E6EC" stroke-width="1"/>
+    <g transform="translate(428,47)">
+      <path d="M1.8 0H7L9.8 2.8V11A1.5 1.5 0 0 1 8.3 12.5H1.8A1.5 1.5 0 0 1 0.3 11V1.5A1.5 1.5 0 0 1 1.8 0Z" fill="#FFCD78"/>
+      <path d="M7 0L9.8 2.8H7.6A0.8 0.8 0 0 1 6.8 2Z" fill="#F3AE45"/>
+      <path d="M2.7 5.5H6.9M2.7 7.8H6.9" stroke="#FFF6E4" stroke-width="1.2" stroke-linecap="round"/>
+      <path d="M10.2 5.2L12 7L8.4 10.3L6.8 8.7L10.2 5.2Z" fill="#539CFA"/>
+    </g>
+    <rect x="446" y="52" width="26" height="5" rx="2.5" fill="#6B7078"/>
+    <path d="M497 50h9M501.5 45.5v9" stroke="#8A9099" stroke-width="1.4" stroke-linecap="round"/>
+    <g fill="none" stroke="#6B7078" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="566" y="48" width="12" height="12" rx="2.6"/>
+      <path d="M572 48.4v11.2"/>
+      <path d="M583 51.5v-3h3M595 56.5v3h-3"/>
+    </g>
+
+    <!-- scratchpad card -->
+    <rect x="420" y="80" width="176" height="182" rx="12" fill="#0F1115" opacity="0.035"/>
+    <rect x="420" y="76" width="176" height="182" rx="11" fill="#FFFFFF" stroke="#E3E7ED" stroke-width="1"/>
+
+    <!-- note text (skeleton bars) -->
+    <rect x="434" y="91" width="54" height="6" rx="3" fill="#4B5158"/>
+    <circle cx="436.5" cy="113.5" r="1.8" fill="#F3AE45"/>
+    <rect x="444" y="111" width="72" height="5" rx="2.5" fill="#C9CFD8"/>
+    <circle cx="436.5" cy="127.5" r="1.8" fill="#F3AE45"/>
+    <rect x="444" y="125" width="66" height="5" rx="2.5" fill="#C9CFD8"/>
+    <circle cx="436.5" cy="141.5" r="1.8" fill="#F3AE45"/>
+    <rect x="444" y="139" width="54" height="5" rx="2.5" fill="#C9CFD8"/>
+    <circle cx="436.5" cy="155.5" r="1.8" fill="#F3AE45"/>
+    <rect x="444" y="153" width="60" height="5" rx="2.5" fill="#C9CFD8"/>
+    <rect x="434" y="177" width="92" height="5" rx="2.5" fill="#D9DEE5"/>
+
+    <!-- footer meta -->
+    <line x1="420" y1="206" x2="596" y2="206" stroke="#E7EAEE" stroke-width="1"/>
+    <circle cx="436" cy="218" r="2.2" fill="#22C55E"/>
+    <rect x="443" y="215.5" width="42" height="4.5" rx="2.25" fill="#B7BDC5"/>
+    <rect x="560" y="215.5" width="22" height="4.5" rx="2.25" fill="#C9CFD8"/>
+
+    <!-- actions: Clear (ghost) / Copy (outline) / Insert into input (ink) -->
+    <g transform="translate(430,235) scale(0.72)" fill="none" stroke="#61666B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2.8 4.5h10.4M6.2 4.5V3.4a.9.9 0 0 1 .9-.9h1.8a.9.9 0 0 1 .9.9v1.1M4.2 4.5l.5 7.9a1.3 1.3 0 0 0 1.3 1.2h4a1.3 1.3 0 0 0 1.3-1.2l.5-7.9"/>
+    </g>
+    <rect x="452" y="228" width="44" height="20" rx="7" fill="#FFFFFF" stroke="#000000" stroke-opacity="0.12" stroke-width="1"/>
+    <g transform="translate(459,231.5) scale(0.72)" fill="none" stroke="#0F1115" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="5.8" y="5.8" width="7.4" height="7.4" rx="2"/>
+      <path d="M10.2 5.8V4.6A1.6 1.6 0 0 0 8.6 3H4.6A1.6 1.6 0 0 0 3 4.6v4a1.6 1.6 0 0 0 1.6 1.6h1.2"/>
+    </g>
+    <rect x="474" y="235.5" width="14" height="4.5" rx="2.25" fill="#0F1115"/>
+    <rect x="500" y="228" width="62" height="20" rx="7" fill="#0F1115"/>
+    <g transform="translate(508,231.5) scale(0.72)" fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12.4 3.2v5a2.2 2.2 0 0 1-2.2 2.2H3.8"/>
+      <path d="M6.7 7.4l-3 3 3 3"/>
+    </g>
+    <rect x="522" y="235.5" width="26" height="4.5" rx="2.25" fill="#FFFFFF"/>
+  </g>
+
+  <!-- window frame -->
+  <rect x="32" y="30" width="576" height="240" rx="18" fill="none" stroke="#D6DDE6" stroke-width="1.1"/>
+
+  <!-- flow: the note leaves "insert into input" and lands in the composer -->
+  <path d="M500 230 C 486 230, 474 230, 462 228 C 444 225, 432 212, 418 204 C 402 196, 388 200, 384 215" fill="none" stroke="#4176E6" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.5 7.5" opacity="0.9"/>
+  <path d="M389.2 207.7 L384 215 L381.2 206.5" fill="none" stroke="#4176E6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="500" cy="230" r="2.8" fill="#4176E6"/>
+  <g transform="rotate(-11 428 206)">
+    <circle cx="428" cy="206" r="13" fill="#FFFFFF" stroke="#E9EDF2" stroke-width="1"/>
+    <rect x="420" y="197" width="16" height="19" rx="3" fill="#FFCD78"/>
+    <path d="M431.8 197l4.2 4.2h-3.2a1 1 0 0 1-1-1Z" fill="#F3AE45"/>
+    <path d="M423.4 204.6h9M423.4 208h9M423.4 211.4h5.6" stroke="#FFF6E4" stroke-width="1.4" stroke-linecap="round"/>
+    <g transform="translate(427.2,207.6) rotate(45)">
+      <rect x="-1.8" y="-4.6" width="3.6" height="7.4" rx="0.8" fill="#539CFA"/>
+      <path d="M-1.8 2.8H1.8L0 5.8Z" fill="#2F6FD8"/>
+    </g>
+  </g>
+</svg>

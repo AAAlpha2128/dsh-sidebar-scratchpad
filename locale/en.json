@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Scratchpad",
+    "description": "Adds a per-session scratchpad tab to the right sidebar for notes, outlines, and to-dos. Notes autosave to this browser only and never enter the conversation; Copy, Clear, or Insert into input copies, clears, or appends the note to the composer draft.",
+    "detail": "docs/DETAIL.md"
+  }
+}
