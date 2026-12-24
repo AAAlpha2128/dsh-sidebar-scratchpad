@@ -105,9 +105,15 @@ for (const entry of files) {
     fail(`package.json: files entry "${entry}" does not exist`)
   }
 }
-const promised = ['index.js', 'lib/client.js', 'cordis.patch.yml', 'locale/en.json', 'locale/zh.json', 'icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg', 'docs/awesome-dsh-plugin-entry.yml', 'screenshots.json', 'assets/icon-180.png', 'assets/screenshot-1.png', 'assets/screenshot-2.png', 'README.md', 'CHANGELOG.md', 'LICENSE']
+// Everything the npm tarball promises to ship.
+const promised = ['index.js', 'lib/client.js', 'cordis.patch.yml', 'locale/en.json', 'locale/zh.json', 'icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg', 'screenshots.json', 'assets/icon-180.png', 'assets/screenshot-1.png', 'assets/screenshot-2.png', 'README.md', 'CHANGELOG.md', 'LICENSE']
 for (const rel of promised) {
   if (!files.some((f) => covers(f.replace(/^\.\//, ''), rel))) fail(`package.json: "files" does not cover ${rel}`)
+}
+// Submission artefacts stay in the repository but are not shipped on npm.
+for (const rel of ['docs/awesome-dsh-plugin-entry.yml']) {
+  if (!exists(rel)) fail(`repo is missing submission artefact ${rel}`)
+  if (files.some((f) => covers(f.replace(/^\.\//, ''), rel))) fail(`submission artefact ${rel} should not be in the npm tarball`)
 }
 
 // -------------------------------------------------------------------- locales

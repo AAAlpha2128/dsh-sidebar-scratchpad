@@ -1,0 +1,15 @@
+# dependencies / build output (the plugin itself has none)
+node_modules/
+dist/
+*.tgz
+
+# local scratch
+.tmp/
+.tmp-*/
+*.log
+
+# editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
