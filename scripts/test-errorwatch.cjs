@@ -1,5 +1,6 @@
-// Offline harness for the error auto-paste watcher inside lib/client.js.
-// Uses a tiny fake DOM + tiny hooks runtime; no dependencies.
+// Offline harness for lib/client.js (error auto-paste watcher, scratchpad note
+// with to-dos, header task capsule + work slip). Uses a tiny fake DOM + hooks
+// runtime; no dependencies. Run with `node scripts/test-errorwatch.cjs`.
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
@@ -44,11 +45,22 @@ class El {
     while (p && p.nodeType === 1) { if (p.visible === false) return []; p = p.parentNode }
     return [{}]
   }
+  getBoundingClientRect() {
+    if (this.rect) return this.rect
+    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
+  }
+  focus() { document.activeElement = this }
+  select() {}
+  setSelectionRange() {}
   _matchesOne(sel) {
     let m
     if ((m = /^\[class\*="([^"]+)"\]$/.exec(sel))) return (this.getAttribute('class') || '').includes(m[1])
     if ((m = /^\[role="([^"]+)"\]$/.exec(sel))) return this.getAttribute('role') === m[1]
     if (sel === '[class]') return this.getAttribute('class') !== null
+    if ((m = /^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(sel))) {
+      const value = this.getAttribute(m[1])
+      return m[2] === undefined ? value !== null : value === m[2]
+    }
     throw new Error('unsupported selector: ' + sel)
   }
   matches(sel) { return sel.split(',').some((s) => this._matchesOne(s.trim())) }
@@ -63,13 +75,17 @@ class El {
 }
 
 const document = {
-  documentElement: { lang: 'zh-CN' },
+  documentElement: { lang: 'zh-CN', clientWidth: 1280, clientHeight: 720 },
   body: new El('body', {}, []),
+  baseURI: 'http://127.0.0.1:2705/',
+  activeElement: null,
+  createElement(tag) { return new El(tag, {}, []) },
   querySelectorAll(sel) {
     const out = []
     if (this.body.matches(sel)) out.push(this.body)
     return out.concat(this.body.querySelectorAll(sel))
   },
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null },
 }
 
 class FakeMutationObserver {
@@ -93,7 +109,17 @@ function makeReact() {
   let Component = null
   const react = {
     Fragment: 'Fragment',
-    createElement(type, p, ...children) { return { type, props: Object.assign({}, p || {}, { children }) } },
+    createElement(type, p, ...children) {
+      const vnode = { type, props: Object.assign({}, p || {}, { children }) }
+      // The header capsule and its popover read their DOM rect through refs.
+      // Hand those two refs a tiny fake element so tests can supply a rect.
+      if (p && p.ref && typeof p.ref === 'object' && p.ref.current == null &&
+          (p['data-dsh-scratchpad-task-dock'] || p['data-dsh-scratchpad-task-dock-pop'])) {
+        p.ref.current = new El('ref', { class: p.className || '' }, [])
+      }
+      return vnode
+    },
+    createPortal(node, container) { return { type: 'portal', props: { container, children: node } } },
     useState(init) {
       const k = i++
       if (!(k in slots)) slots[k] = { value: typeof init === 'function' ? init() : init }
@@ -105,7 +131,18 @@ function makeReact() {
       return [slots[k].value, set]
     },
     useRef(init) { const k = i++; if (!(k in slots)) slots[k] = { current: init }; return slots[k] },
-    useEffect(fn, deps) { effects.push({ k: i++, fn, deps }) },
+    useEffect(fn, deps) {
+      // Run effects eagerly (in hook order) so nested function components
+      // re-executed by walk() get the same lifecycle semantics as a render.
+      const k = i++
+      const prev = slots[k]
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))
+      if (!changed) return
+      if (prev && typeof prev.cleanup === 'function') { try { prev.cleanup() } catch (error) {} }
+      let cleanup
+      try { cleanup = fn() } catch (error) { cleanup = undefined }
+      slots[k] = { deps, cleanup }
+    },
     useCallback(fn) { return fn },
   }
   function render(nextProps) {
@@ -115,18 +152,11 @@ function makeReact() {
     i = 0
     effects.length = 0
     vnode = Component(props)
-    for (const e of effects) {
-      const prev = slots[e.k]
-      const changed = !prev || !e.deps || !prev.deps || e.deps.length !== prev.deps.length || e.deps.some((d, idx) => !Object.is(d, prev.deps[idx]))
-      if (!changed) continue
-      if (prev && typeof prev.cleanup === 'function') prev.cleanup()
-      const cleanup = e.fn()
-      slots[e.k] = { deps: e.deps, cleanup }
-    }
     return vnode
   }
   return {
     react,
+    resetHooks() { i = 0 },
     mount(C, p) { Component = C; props = p; render(); return vnode },
     rerender(p) { if (p) props = p; render() },
     click(button) { assert(button && button.props && typeof button.props.onClick === 'function', 'button has onClick'); button.props.onClick() },
@@ -139,6 +169,13 @@ function makeReact() {
 function walk(node, visit) {
   if (!node || typeof node !== 'object') return
   if (Array.isArray(node)) { for (const n of node) walk(n, visit); return }
+  if (typeof node.type === 'function') {
+    // expand nested function components (body wrapper, icons) so tests can
+    // inspect the rendered tree; their hooks go through the active runtime.
+    if (typeof activeReset === 'function') activeReset()
+    walk(node.type(node.props), visit)
+    return
+  }
   if (node.props) {
     visit(node)
     walk(node.props.children, visit)
@@ -149,19 +186,26 @@ function find(vnode, pred) { const hits = []; walk(vnode, (n) => { if (pred(n)) 
 // ------------------------------------------------------------ load the bundle --
 let registered = null
 let activeReact = null
+let activeReset = null
 const reactDelegating = {
   Fragment: 'Fragment',
   createElement(...a) { return activeReact.createElement(...a) },
+  createPortal(...a) { return activeReact.createPortal(...a) },
   useState(...a) { return activeReact.useState(...a) },
   useRef(...a) { return activeReact.useRef(...a) },
   useEffect(...a) { return activeReact.useEffect(...a) },
   useCallback(fn) { return fn },
 }
+const hostSync = []
 const windowObj = {
   __ModuleLoader__: { load(def) { registered = def } },
+  innerWidth: 1280,
+  innerHeight: 720,
+  location: { href: 'http://127.0.0.1:2705/' },
   localStorage: {
     getItem(k) { return storage.has(k) ? storage.get(k) : null },
     setItem(k, v) { storage.set(k, String(v)) },
+    removeItem(k) { storage.delete(k) },
   },
   addEventListener(type, fn) { (winListeners[type] || (winListeners[type] = [])).push(fn) },
   removeEventListener(type, fn) { const a = winListeners[type] || []; const idx = a.indexOf(fn); if (idx !== -1) a.splice(idx, 1) },
@@ -172,36 +216,54 @@ const sandbox = {
   MutationObserver: FakeMutationObserver,
   setTimeout, clearTimeout, setInterval, clearInterval,
   console, WeakSet, Promise,
+  URL,
+  fetch(path, options) {
+    let body = null
+    try { body = JSON.parse(options && options.body ? options.body : 'null') } catch (error) { body = options && options.body }
+    hostSync.push({ path, method: options && options.method, body })
+    return Promise.resolve({ ok: true, status: 200 })
+  },
 }
 vm.runInNewContext(src, sandbox, { filename: 'lib/client.js' })
 assert(registered && registered.id === 'dsh-sidebar-scratchpad', 'client module registered')
 
 let dictionaries = null
 let headerComponent = null
+const headerComponents = {}
+let tabBodyComponent = null
+let tabTypeOptions = null
 const fakeCtx = {
   effect(fn) { try { return fn() } catch (e) { return undefined } },
   locale: {
     register(ns, dicts) { dictionaries = dicts; return () => {} },
     bind(ns) { return (key, params) => { let text = dictionaries.zh[key]; if (text === undefined) text = key; if (params) text = text.replace(/\{(\w+)\}/g, (m, k) => params[k] !== undefined ? String(params[k]) : m); return text } },
   },
-  sidebarRightTabs: { register() { return () => {} } },
+  sidebarRightTabs: { register(options) { tabTypeOptions = options; return () => {} } },
   slots: {
     inject(name, fn) { return fn() },
     register(opts, component) {
-      if (opts.name === 'conversation.session.header.utilities') headerComponent = component
+      if (opts.name === 'conversation.session.header.utilities') {
+        headerComponents[opts.id] = component
+        if (opts.id === 'dsh-scratchpad-error-watch') headerComponent = component
+      }
+      if (opts.name === 'sidebar.right.pane.tab') tabBodyComponent = component
       return () => {}
     },
   },
 }
 const exportsObj = registered.factory((name) => reactDelegating)
 exportsObj.apply(fakeCtx)
-assert(typeof headerComponent === 'function', 'header utilities component registered')
+assert(typeof headerComponent === 'function', 'error watcher component registered')
+assert(typeof headerComponents['dsh-scratchpad-task-card'] === 'function', 'task card component registered')
+assert(typeof tabBodyComponent === 'function', 'scratchpad tab body component registered')
+assert(tabTypeOptions && tabTypeOptions.id === 'dsh-scratchpad' && tabTypeOptions.keepMounted === true, 'sidebar tab type registered (keepMounted)')
 
 // Fresh runtime factory for a mounted watcher with a live draft store.
 function mountWatcher(opts) {
   const store = { draft: opts.draft || '', calls: [] }
   const rt = makeReact()
   activeReact = rt.react
+  activeReset = rt.resetHooks
   const t = (key, params) => { let text = dictionaries.zh[key]; if (text === undefined) text = key; if (params) text = text.replace(/\{(\w+)\}/g, (m, k) => params[k] !== undefined ? String(params[k]) : m); return text }
   const baseProps = {
     t,
@@ -233,10 +295,91 @@ function toast(text, { success = false, hidden = false, role = 'alert' } = {}) {
   return t
 }
 function attach(node) { document.body.append(node); return node }
+function detach(node) {
+  if (!node || !node.parentNode) return
+  const i = node.parentNode.children.indexOf(node)
+  if (i !== -1) node.parentNode.children.splice(i, 1)
+}
+
+// ------------------------------------------------ client UI test utilities --
+function tZh(key, params) {
+  let text = dictionaries.zh[key]
+  if (text === undefined) text = key
+  if (params) text = text.replace(/\{(\w+)\}/g, (m, k) => params[k] !== undefined ? String(params[k]) : m)
+  return text
+}
+function byClass(vnode, cls) {
+  return find(vnode, (n) => typeof n.props.className === 'string' && n.props.className.split(/\s+/).includes(cls))
+}
+function vtext(node) {
+  if (node === null || node === undefined || node === false || node === true) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(vtext).join('')
+  if (node.props) return vtext(node.props.children)
+  return ''
+}
+function buttonByText(rt, text) {
+  return find(rt.vnode, (n) => n.type === 'button' && vtext(n).includes(text))[0]
+}
+function keyEvent(key) {
+  return { key, preventDefault() {}, nativeEvent: { isComposing: false, keyCode: key === 'Enter' ? 13 : 27 } }
+}
+
+// Mount the real scratchpad tab body (Note) against the fake hooks runtime.
+function mountNote(opts) {
+  opts = opts || {}
+  const store = { draft: opts.draft || '', calls: [] }
+  const rt = makeReact(); activeReact = rt.react; activeReset = rt.resetHooks
+  const baseProps = {
+    t: tZh,
+    sessionId: opts.sessionId || 's1',
+    inputActions: { setDraft(next) { store.calls.push(next); store.draft = next } },
+    useInput(sel) { return sel({ draft: store.draft }) },
+    useTabInfo() { return { tab: { visible: opts.visible !== false } } },
+  }
+  rt.mount(tabBodyComponent, baseProps)
+  // Body is a thin wrapper around Note; settle re-renders and re-executes the
+  // nested function components (hooks + effects) like a committed React pass.
+  const settle = () => { rt.rerender(baseProps); walk(rt.vnode, () => {}) }
+  settle()
+  return { rt, store, baseProps, settle }
+}
+
+// Mount the header capsule + popover against a controllable session/chat state.
+function mountTaskCard(opts) {
+  opts = opts || {}
+  const state = { running: opts.running !== false, snapshot: opts.snapshot || null }
+  const rt = makeReact(); activeReact = rt.react; activeReset = rt.resetHooks
+  const baseProps = {
+    t: tZh,
+    sessionId: opts.sessionId || 's1',
+    useSession(sel) { return sel({ running: state.running }) },
+    useChat(sel) { return sel(state.snapshot) },
+  }
+  rt.mount(headerComponents['dsh-scratchpad-task-card'], baseProps)
+  const settle = () => { rt.rerender(baseProps); walk(rt.vnode, () => {}) }
+  return { rt, state, baseProps, settle }
+}
+function dockCapsule(rt) { return find(rt.vnode, (n) => n.props && n.props['data-dsh-scratchpad-task-dock'])[0] }
+function dockPop(rt) { return byClass(rt.vnode, 'dsh-sp-pop')[0] }
+function fireWin(type, event) { for (const fn of (winListeners[type] || []).slice()) fn(event || {}) }
+function argsOf(obj) {
+  return { has: (key) => key in obj, text: (key) => (typeof obj[key] === 'string' ? obj[key] : undefined) }
+}
+function pad2(n) { return String(n).padStart(2, '0') }
+function dayText(timestamp) {
+  const d = new Date(timestamp)
+  return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+}
 
 async function main() {
   section('bundle + registration')
   ok('client module loads and registers a header utilities component')
+  {
+    const missing = Object.keys(dictionaries.zh).filter((k) => typeof dictionaries.en[k] !== 'string')
+    assert.deepStrictEqual(missing, [], 'en dictionary covers every zh key')
+    ok('zh / en dictionaries carry the same keys (to-dos + task card included)')
+  }
 
   section('initial state')
   {
@@ -575,7 +718,443 @@ async function main() {
     ok('setDraft throwing does not break the watcher or page')
   }
 
+  section('scratchpad to-dos: add / toggle / edit / delete / persistence')
+  {
+    storage.clear(); hostSync.length = 0
+    const { rt, settle } = mountNote({ sessionId: 's1' })
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todos-empty').length, 1, 'empty to-do state shown')
+    assert(vtext(byClass(rt.vnode, 'dsh-sp-todos-empty')[0]).includes('还没有待办'), 'empty hint text')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-count')[0]), '0/0', 'counter starts at 0/0')
+
+    // typing shows the add button; Enter while an IME is composing must not add
+    let input = byClass(rt.vnode, 'dsh-sp-todo-input')[0]
+    input.props.onChange({ target: { value: ' 买牛奶 ' } })
+    settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todo-addbtn').length, 1, 'add button appears once text is typed')
+    input = byClass(rt.vnode, 'dsh-sp-todo-input')[0]
+    input.props.onKeyDown({ key: 'Enter', preventDefault() {}, nativeEvent: { isComposing: true, keyCode: 229 } })
+    settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todo').length, 0, 'IME-composing Enter is ignored')
+
+    // normal Enter adds, trimming the text and clearing the draft
+    input = byClass(rt.vnode, 'dsh-sp-todo-input')[0]
+    input.props.onKeyDown(keyEvent('Enter'))
+    settle()
+    let items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert.strictEqual(items.length, 1, 'one to-do added')
+    assert(vtext(items[0]).includes('买牛奶'), 'to-do text added (trimmed)')
+    assert(items[0].props['data-todo-id'], 'to-do has an id')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todo-input')[0].props.value, '', 'draft cleared after add')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-count')[0]), '0/1', 'counter 0/1')
+    let stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.todos.length, 1, 'to-do stored in localStorage')
+    assert.strictEqual(stored.todos[0].text, '买牛奶')
+    assert.strictEqual(stored.todos[0].done, false)
+    let last = hostSync[hostSync.length - 1]
+    assert(last && last.path === '/dsh-scratchpad/state', 'host mirror POSTed to the state route')
+    assert.strictEqual(last.body.sessionId, 's1')
+    assert.strictEqual(last.body.todos.length, 1)
+    assert.strictEqual(last.body.todos[0].text, '买牛奶')
+    assert.strictEqual(last.body.todos[0].done, false)
+
+    // a second to-do via the add button
+    byClass(rt.vnode, 'dsh-sp-todo-input')[0].props.onChange({ target: { value: '写周报' } })
+    settle()
+    rt.click(byClass(rt.vnode, 'dsh-sp-todo-addbtn')[0])
+    settle()
+    items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert.strictEqual(items.length, 2, 'second to-do added with the button')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-count')[0]), '0/2')
+
+    // check box toggles done
+    const checkBtn = find(items[0], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-check'))[0]
+    assert(checkBtn && checkBtn.props.role === 'checkbox', 'to-do has a checkbox role')
+    rt.click(checkBtn)
+    settle()
+    items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert(items[0].props.className.includes('is-done'), 'first to-do marked done')
+    const checkAfter = find(items[0], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-check'))[0]
+    assert.strictEqual(checkAfter.props['aria-checked'], true, 'aria-checked true')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-count')[0]), '1/2', 'counter 1/2')
+    stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.todos[0].done, true, 'toggle persisted')
+    assert.strictEqual(hostSync[hostSync.length - 1].body.todos[0].done, true, 'toggle mirrored to host')
+
+    // clicking the text toggles too; all done shows the completion badge
+    const textBtn = find(items[1], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-text'))[0]
+    rt.click(textBtn)
+    settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todos-count').length, 0, 'counter is replaced by the all-done badge')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-all')[0]), '全部完成', 'all-done badge')
+    rt.click(find(byClass(rt.vnode, 'dsh-sp-todo')[1], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-text'))[0])
+    settle()
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-count')[0]), '1/2', 'toggling back restores 1/2')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todos-all').length, 0, 'all-done badge disappears')
+
+    // delete the done item
+    rt.click(find(byClass(rt.vnode, 'dsh-sp-todo')[0], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-del'))[0])
+    settle()
+    items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert.strictEqual(items.length, 1, 'to-do deleted')
+    assert(vtext(items[0]).includes('写周报'), 'remaining to-do is the second one')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-count')[0]), '0/1')
+    stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.todos.length, 1, 'deletion persisted')
+
+    // edit: Enter commits, Escape cancels
+    rt.click(find(items[0], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-editbtn'))[0])
+    settle()
+    let editInput = byClass(rt.vnode, 'dsh-sp-todo-edit')[0]
+    assert(editInput && editInput.props.value === '写周报', 'edit input prefilled')
+    editInput.props.onChange({ target: { value: '写周报（终稿）' } })
+    settle()
+    byClass(rt.vnode, 'dsh-sp-todo-edit')[0].props.onKeyDown(keyEvent('Enter'))
+    settle()
+    items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert(vtext(items[0]).includes('写周报（终稿）'), 'Enter commits the edit')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todo-edit').length, 0, 'edit input closes')
+    stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.todos[0].text, '写周报（终稿）', 'edit persisted')
+    assert.strictEqual(hostSync[hostSync.length - 1].body.todos[0].text, '写周报（终稿）', 'edit mirrored to host')
+
+    rt.click(find(items[0], (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-sp-todo-editbtn'))[0])
+    settle()
+    byClass(rt.vnode, 'dsh-sp-todo-edit')[0].props.onChange({ target: { value: '不应保存' } })
+    settle()
+    byClass(rt.vnode, 'dsh-sp-todo-edit')[0].props.onKeyDown(keyEvent('Escape'))
+    settle()
+    items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert(vtext(items[0]).includes('写周报（终稿）'), 'Escape cancels the edit')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todo-edit').length, 0, 'edit input closes on Escape')
+    stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.todos[0].text, '写周报（终稿）', 'cancelled edit not persisted')
+
+    // clearing the note keeps the to-do list
+    byClass(rt.vnode, 'dsh-sp-textarea')[0].props.onChange({ target: { value: '记得买牛奶' } })
+    settle()
+    await sleep(800)
+    rt.click(buttonByText(rt, '清空'))
+    settle()
+    assert(buttonByText(rt, '确认清空'), 'clear asks for confirmation first')
+    rt.click(buttonByText(rt, '确认清空'))
+    settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-textarea')[0].props.value, '', 'note cleared after confirming')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-todo').length, 1, 'to-dos survive clearing the note')
+    stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.text, '', 'note cleared in storage')
+    assert.strictEqual(stored.todos.length, 1, 'to-dos kept in storage')
+    rt.unmount()
+    ok('to-dos: add (Enter/button), IME-safe, toggle, all-done, delete, edit/cancel, clear keeps to-dos, mirrored to host')
+  }
+
+  section('scratchpad to-dos: seeded data normalized, all-done on load')
+  {
+    storage.clear(); hostSync.length = 0
+    storage.set('dsh-scratchpad.v1.s9', JSON.stringify({
+      text: '今日重点',
+      updatedAt: 1700000000000,
+      todos: [
+        { id: 'a', text: ' 完成  发布 ', done: true },
+        { id: 'b', text: '   ', done: false },
+        { id: 'c', text: '复测', done: true },
+      ],
+    }))
+    const { rt } = mountNote({ sessionId: 's9' })
+    await sleep(40)
+    const items = byClass(rt.vnode, 'dsh-sp-todo')
+    assert.strictEqual(items.length, 2, 'blank to-do dropped')
+    assert(items[0].props.className.includes('is-done') && items[1].props.className.includes('is-done'), 'done state restored')
+    assert.strictEqual(vtext(byClass(rt.vnode, 'dsh-sp-todos-all')[0]), '全部完成', 'all-done badge on load')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-textarea')[0].props.value, '今日重点', 'note restored')
+    const sync = hostSync.filter((c) => c.body && c.body.sessionId === 's9').pop()
+    assert(sync && sync.body.todos.length === 2 && sync.body.todos[0].text === '完成 发布', 'normalized to-dos mirrored to host on mount')
+    rt.unmount()
+    ok('stored to-dos are normalized (blank dropped, whitespace folded), all-done shown, state mirrored on mount')
+  }
+
+  section('task dock: header capsule, popover, drag/snap/reset, Esc/outside, done hold')
+  {
+    storage.clear(); hostSync.length = 0
+    const idle = mountTaskCard({ running: false, snapshot: null })
+    assert.strictEqual(idle.rt.vnode, null, 'nothing rendered while idle')
+    idle.rt.unmount()
+
+    const { rt, state, settle } = mountTaskCard({ running: true, snapshot: null })
+    settle()
+    let cap = dockCapsule(rt)
+    assert(cap && cap.type === 'button', 'capsule button rendered while running')
+    assert(cap.props.className.includes('is-running'), 'running capsule class')
+    assert(cap.props['aria-expanded'] === 'false', 'collapsed by default')
+    const capText = vtext(cap)
+    assert(capText.includes('正在干活') && capText.includes('00:00'), 'capsule shows busy label + elapsed: ' + capText)
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-tc').length, 0, 'no old floating task card')
+    cap.props.ref.current.rect = { left: 700, top: 20, right: 820, bottom: 48, width: 118, height: 28 }
+
+    rt.click(cap); settle()
+    let pop = dockPop(rt)
+    assert(pop, 'popover rendered on click')
+    assert.strictEqual(pop.props.role, 'dialog', 'dialog role')
+    assert.deepEqual(JSON.parse(JSON.stringify(pop.props.style)), { left: '500px', top: '56px', width: '320px' }, 'anchored under the capsule, right-aligned: ' + JSON.stringify(pop.props.style))
+    assert.strictEqual(pop.props['data-dock-x'], '500')
+    cap = dockCapsule(rt)
+    assert.strictEqual(cap.props['aria-expanded'], 'true', 'expanded state exposed')
+    let tiles = byClass(pop, 'dsh-sp-pop-stat')
+    assert.strictEqual(tiles.length, 4, 'four live stats')
+    assert.deepEqual(tiles.map((n) => n.props['data-stat']), ['elapsed', 'steps', 'calls', 'chars'], 'stat keys')
+    assert.deepEqual(tiles.map((n) => vtext(byClass(n, 'dsh-sp-pop-stat-v')[0])), ['00:00', '0', '0', '0'], 'initial stats')
+    assert(vtext(byClass(pop, 'dsh-sp-pop-hint')[0]).includes('详细过程在对话里'), 'hint explains the split from built-in status')
+    assert.strictEqual(byClass(pop, 'dsh-sp-pop-foot').length, 0, 'no drag hint while docked')
+
+    // live stats: running calls + streaming partial reply
+    state.snapshot = { legacy: { nodes: [], runningCalls: [{ name: 'web_search', step: 2 }, { name: 'read', step: 2 }], partial: { step: 2, blocks: [{ kind: 'text', text: '好的，我来处理。' }, { kind: 'tool', name: 'web_search' }] } } }
+    settle()
+    pop = dockPop(rt)
+    tiles = byClass(pop, 'dsh-sp-pop-stat')
+    assert.deepEqual(tiles.map((n) => vtext(byClass(n, 'dsh-sp-pop-stat-v')[0])), ['00:00', '1', '2', '8'], 'live steps / calls / chars: ' + tiles.map((n) => vtext(n)).join('|'))
+    state.snapshot = null
+    settle()
+
+    // Escape closes and returns focus to the capsule
+    fireWin('keydown', { key: 'Escape', preventDefault() {} })
+    settle()
+    assert.strictEqual(dockPop(rt), undefined, 'Esc closes')
+    assert.strictEqual(dockCapsule(rt).props['aria-expanded'], 'false', 'collapsed after Esc')
+    assert.strictEqual(dockCapsule(rt).props.ref.current, document.activeElement, 'focus handed back to capsule')
+
+    // click again, then mousedown outside closes
+    rt.click(dockCapsule(rt)); settle()
+    assert(dockPop(rt), 'reopened')
+    fireWin('mousedown', { target: new El('div', {}, []) }); settle()
+    assert.strictEqual(dockPop(rt), undefined, 'outside mousedown closes')
+    rt.click(dockCapsule(rt)); settle()
+
+    // drag to the middle -> snaps to the top edge midpoint
+    pop = dockPop(rt)
+    let head = byClass(pop, 'dsh-sp-pop-head')[0]
+    head.props.onMouseDown({ button: 0, clientX: 600, clientY: 100, target: head, preventDefault() {} })
+    settle()
+    assert(dockPop(rt).props.className.includes('is-dragging'), 'dragging class')
+    fireWin('mousemove', { clientX: 660, clientY: 140 })
+    settle()
+    pop = dockPop(rt)
+    assert.deepEqual(JSON.parse(JSON.stringify(pop.props.style)), { left: '560px', top: '96px', width: '320px' }, 'follows the pointer: ' + JSON.stringify(pop.props.style))
+    fireWin('mouseup', {})
+    settle()
+    pop = dockPop(rt)
+    assert.deepEqual(JSON.parse(JSON.stringify(pop.props.style)), { left: '480px', top: '12px', width: '320px' }, 'snapped to the nearest edge: ' + JSON.stringify(pop.props.style))
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.task-dock-pos'), '{"x":480,"y":12}', 'snapped position persisted')
+    assert.strictEqual(byClass(pop, 'dsh-sp-pop-foot').length, 1, 'drag hint shown when free-floating')
+    assert.strictEqual(byClass(pop, 'dsh-sp-pop-ico').length, 2, 'reset button appears when free-floating')
+
+    // drag far past the bottom-right -> clamped, snaps to that corner
+    head = byClass(pop, 'dsh-sp-pop-head')[0]
+    head.props.onMouseDown({ button: 0, clientX: 700, clientY: 100, target: head, preventDefault() {} })
+    settle()
+    fireWin('mousemove', { clientX: 1500, clientY: 800 })
+    settle()
+    pop = dockPop(rt)
+    assert.deepEqual(JSON.parse(JSON.stringify(pop.props.style)), { left: '948px', top: '490px', width: '320px' }, 'clamped to viewport: ' + JSON.stringify(pop.props.style))
+    fireWin('mouseup', {})
+    settle()
+    pop = dockPop(rt)
+    assert.strictEqual(pop.props['data-dock-x'], '948')
+    assert.strictEqual(pop.props['data-dock-y'], '490')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.task-dock-pos'), '{"x":948,"y":490}', 'corner snap persisted')
+
+    // reset button docks it back under the capsule
+    rt.click(byClass(pop, 'dsh-sp-pop-ico')[0]); settle()
+    pop = dockPop(rt)
+    assert.deepEqual(JSON.parse(JSON.stringify(pop.props.style)), { left: '500px', top: '56px', width: '320px' }, 'reset returns under the capsule')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.task-dock-pos'), undefined, 'reset clears the saved position')
+    assert.strictEqual(byClass(pop, 'dsh-sp-pop-ico').length, 1, 'reset button hidden when docked again')
+
+    // drag again then double-click the header to reset
+    head = byClass(pop, 'dsh-sp-pop-head')[0]
+    head.props.onMouseDown({ button: 0, clientX: 600, clientY: 100, target: head, preventDefault() {} })
+    settle(); fireWin('mousemove', { clientX: 700, clientY: 200 }); settle(); fireWin('mouseup', {}); settle()
+    pop = dockPop(rt)
+    assert(pop.props['data-dock-x'] !== '500', 'moved away before double-click')
+    byClass(pop, 'dsh-sp-pop-head')[0].props.onDoubleClick()
+    settle()
+    pop = dockPop(rt)
+    assert.deepEqual(JSON.parse(JSON.stringify(pop.props.style)), { left: '500px', top: '56px', width: '320px' }, 'double-click resets to the capsule')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.task-dock-pos'), undefined, 'double-click clears the saved position')
+
+    // close button
+    rt.click(byClass(pop, 'dsh-sp-pop-ico')[0]); settle()
+    assert.strictEqual(dockPop(rt), undefined, 'close button closes')
+
+    // run ends -> capsule turns into a brief done check, then fades out
+    state.snapshot = { legacy: { nodes: [{ seq: 1, kind: 'assistant', step: 1, blocks: [{ kind: 'text', text: '搞定。' }] }], runningCalls: [], partial: null } }
+    state.running = false
+    settle(); settle()
+    cap = dockCapsule(rt)
+    assert(cap && cap.props['data-dsh-scratchpad-task-dock'] === 'done', 'done capsule shown briefly')
+    assert(cap.props.className.includes('is-done') && vtext(cap).includes('已收工'), 'done label: ' + vtext(cap))
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-pop').length, 0, 'popover is gone after the run')
+    assert(storage.get('dsh-scratchpad.v1.receipt.s1'), 'work slip stored when the run ended')
+    await sleep(4700)
+    settle()
+    assert.strictEqual(rt.vnode, null, 'done capsule fades out after the hold time')
+    rt.unmount()
+    for (const type of ['resize', 'keydown', 'mousedown', 'mousemove', 'mouseup']) assert.strictEqual((winListeners[type] || []).length, 0, type + ' listener removed on unmount')
+    ok('capsule in header (no overlay); popover anchored/drag/snap/persist/reset/double-click; Esc/outside/close; done check auto-fades; listeners cleaned')
+  }
+
+  section('work slip data: current run only, tool classification, empty run ignored')
+  {
+    storage.clear(); hostSync.length = 0
+    const before = { seq: 5, kind: 'assistant', step: 1, blocks: [{ kind: 'text', text: '上一轮的旧回答，不该计入小票' }] }
+    const { rt, state, settle } = mountTaskCard({ running: true, snapshot: { legacy: { nodes: [before], runningCalls: [], partial: null } } })
+    settle()
+    const patch = '*** Begin Patch\n*** Update File: docs/a.md\n@@\n-old\n+new\n*** Add File: docs/b.md\n+hello\n*** End Patch'
+    const nodes = [before,
+      { seq: 6, kind: 'assistant', step: 2, blocks: [{ kind: 'text', text: '先读一下文件，然后改掉它。' }] },
+      { seq: 7, kind: 'tool-result', name: 'read', args: argsOf({ file_path: 'C:\\repo\\src\\app.js' }) },
+      { seq: 8, kind: 'tool-result', name: 'read', args: argsOf({ file_path: 'README.md' }) },
+      { seq: 9, kind: 'tool-result', name: 'edit', args: argsOf({ file_path: 'src/app.js', old_string: 'a', new_string: 'b' }) },
+      { seq: 10, kind: 'tool-result', name: 'apply_patch', call: { name: 'apply_patch', argsRaw: JSON.stringify({ input: patch }) } },
+      { seq: 11, kind: 'tool-result', name: 'pwsh', args: argsOf({ command: 'npm test\nsecond line ignored' }) },
+      { seq: 12, kind: 'tool-result', name: 'pwsh', call: { name: 'pwsh', argsRaw: JSON.stringify({ command: 'npm run build' }) } },
+      { seq: 13, kind: 'tool-result', name: 'grep', args: argsOf({ pattern: 'foo' }) },
+      { seq: 14, kind: 'tool-result', name: 'web_search', args: argsOf({ query: 'x' }) },
+      { seq: 15, kind: 'tool-result', name: 'todo_write', call: { name: 'todo_write', argsRaw: '{}' } },
+      { seq: 16, kind: 'tool-result', name: 'pwsh', args: argsOf({ command: 'false' }), isError: true },
+      { seq: 17, kind: 'turn-error', message: 'boom' },
+      { seq: 18, kind: 'assistant', step: 3, blocks: [{ kind: 'text', text: '搞定。' }, { kind: 'tool', name: 'x' }] },
+    ]
+    state.snapshot = { legacy: { nodes, runningCalls: [], partial: null } }
+    settle()
+    state.running = false
+    settle(); settle()
+    const slip = JSON.parse(storage.get('dsh-scratchpad.v1.receipt.s1'))
+    assert(slip, 'slip stored')
+    assert.strictEqual(slip.steps, 2, 'steps: ' + slip.steps)
+    assert.strictEqual(slip.calls, 10, 'calls: ' + slip.calls)
+    assert.strictEqual(slip.chars, 16, 'chars: ' + slip.chars)
+    assert.strictEqual(slip.errors, 2, 'errors: ' + slip.errors)
+    assert.deepEqual(slip.readFiles, ['app.js', 'README.md'], 'read files: ' + JSON.stringify(slip.readFiles))
+    assert.deepEqual(slip.changedFiles, ['app.js', 'a.md', 'b.md'], 'changed files: ' + JSON.stringify(slip.changedFiles))
+    assert.deepEqual(slip.commands, ['npm test', 'npm run build', 'false'], 'commands: ' + JSON.stringify(slip.commands))
+    assert.strictEqual(slip.web, 1)
+    assert.strictEqual(slip.searches, 1)
+    assert.strictEqual(slip.other, 1)
+    assert(slip.endedAt >= slip.startedAt && slip.durationMs === slip.endedAt - slip.startedAt, 'duration derived from the run clock')
+    assert.strictEqual(slip.appendedAt, 0, 'fresh slip is not logged yet')
+    assert(vtext(dockCapsule(rt)).includes('已收工'), 'done capsule')
+    await sleep(4700); settle()
+    assert.strictEqual(rt.vnode, null, 'capsule gone after hold')
+
+    // a new run clears the old slip; an empty run leaves no slip
+    state.running = true
+    settle()
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.receipt.s1'), undefined, 'old slip cleared when a new run starts')
+    assert(dockCapsule(rt).props.className.includes('is-running'), 'capsule back to running')
+    state.running = false
+    settle(); settle()
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.receipt.s1'), undefined, 'empty run leaves no slip')
+    assert.strictEqual(rt.vnode, null, 'no done capsule without a slip')
+    rt.unmount()
+    ok('receipt counts only the current run: steps, calls, chars, read/changed files (incl. apply_patch), commands, searches, other, errors; new run replaces; empty run ignored')
+  }
+
+  section('work slip in the scratchpad: stats, 记到便签, undo, dismiss, live hand-off')
+  {
+    storage.clear(); hostSync.length = 0
+    const endedAt = new Date(2026, 11, 25, 22, 31).getTime()
+    const baseReceipt = { v: 1, sessionId: 's1', startedAt: endedAt - 372000, endedAt, durationMs: 372000, steps: 18, calls: 24, chars: 512, errors: 1, readFiles: ['app.js', 'README.md'], changedFiles: ['report.md', 'data.csv'], commands: ['npm test', 'npm run build'], web: 2, searches: 3, other: 1, appendedAt: 0, appendedText: '', beforeText: '' }
+    const original = '周五前：\n· 写周报'
+    storage.set('dsh-scratchpad.v1.s1', JSON.stringify({ text: original, updatedAt: 1700000000000, todos: [{ id: 't1', text: '写周报', done: false }] }))
+    storage.set('dsh-scratchpad.v1.receipt.s1', JSON.stringify(baseReceipt))
+    const { rt, settle } = mountNote({ sessionId: 's1' })
+    settle()
+    let slipEl = byClass(rt.vnode, 'dsh-sp-receipt')[0]
+    assert(slipEl && slipEl.props['data-state'] === 'pending', 'pending slip shown at the top of the scratchpad')
+    const cardV = byClass(rt.vnode, 'dsh-sp-card')[0]
+    assert(cardV.props.children[0] && typeof cardV.props.children[0].props.onLog === 'function', 'slip is rendered above the editor inside the sheet')
+    let text = vtext(slipEl)
+    for (const piece of ['收工小票', '6 分 12 秒', '18 步', '24 次工具调用', '输出约 512 字', '读了 2 个文件', 'app.js、README.md', '改了 2 个文件', 'report.md、data.csv', '运行了 2 条命令', '查了 2 次资料', '搜索了 3 次', '其他工具 1 次', '报错 1 次']) {
+      assert(text.includes(piece), 'slip text missing ' + piece + ' in: ' + text)
+    }
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-textarea')[0].props.value, original, 'note untouched before logging')
+
+    const expectedBlock = '🧾 收工小票 · ' + dayText(endedAt) + '\n用时 6 分 12 秒 · 18 步 · 24 次工具调用 · 输出约 512 字\n读了 2 个文件：app.js、README.md\n改了 2 个文件：report.md、data.csv\n运行了 2 条命令 · 查了 2 次资料 · 搜索了 3 次 · 其他工具 1 次 · 报错 1 次'
+    const expectedText = original + '\n\n' + expectedBlock
+
+    // 记到便签
+    rt.click(buttonByText(rt, '记到便签')); settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-textarea')[0].props.value, expectedText, 'work log appended to the end of the note')
+    let stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.text, expectedText, 'appended note persisted')
+    assert.strictEqual(stored.todos.length, 1, 'to-dos untouched')
+    let storedSlip = JSON.parse(storage.get('dsh-scratchpad.v1.receipt.s1'))
+    assert(storedSlip.appendedAt > 0 && storedSlip.appendedText === expectedBlock && storedSlip.beforeText === original, 'slip remembers what it appended')
+    slipEl = byClass(rt.vnode, 'dsh-sp-receipt')[0]
+    assert.strictEqual(slipEl.props['data-state'], 'logged', 'slip switches to logged state')
+    assert(vtext(byClass(slipEl, 'dsh-sp-rc-logged')[0]).includes('已记到便签'), 'logged label')
+    assert(buttonByText(rt, '撤销'), 'undo available')
+    const lastSync = hostSync[hostSync.length - 1]
+    assert(lastSync && lastSync.body && lastSync.body.text === expectedText, 'appended note mirrored to the host')
+
+    // 撤销
+    rt.click(buttonByText(rt, '撤销')); settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-textarea')[0].props.value, original, 'undo restores the original note')
+    stored = JSON.parse(storage.get('dsh-scratchpad.v1.s1'))
+    assert.strictEqual(stored.text, original, 'undo persisted')
+    storedSlip = JSON.parse(storage.get('dsh-scratchpad.v1.receipt.s1'))
+    assert(storedSlip.appendedAt === 0 && storedSlip.appendedText === '', 'slip back to pending after undo')
+    slipEl = byClass(rt.vnode, 'dsh-sp-receipt')[0]
+    assert.strictEqual(slipEl.props['data-state'], 'pending', 'pending actions shown again')
+    assert(buttonByText(rt, '记到便签'), 'log button back')
+
+    // 记到便签 again, then dismiss with ×: the note keeps the log
+    rt.click(buttonByText(rt, '记到便签')); settle()
+    rt.click(byClass(byClass(rt.vnode, 'dsh-sp-receipt')[0], 'is-ico')[0]); settle()
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-receipt').length, 0, 'dismissed slip removed')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.receipt.s1'), undefined, 'dismissed slip cleared from storage')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-textarea')[0].props.value, expectedText, 'dismissing keeps the logged note')
+    rt.unmount()
+
+    // a slip on an empty note: log, undo, then ignore
+    storage.clear(); hostSync.length = 0
+    storage.set('dsh-scratchpad.v1.receipt.s2', JSON.stringify(Object.assign({}, baseReceipt, { sessionId: 's2', endedAt: endedAt + 60000 })))
+    const m2 = mountNote({ sessionId: 's2' }); m2.settle()
+    assert.strictEqual(byClass(m2.rt.vnode, 'dsh-sp-textarea')[0].props.value, '', 'empty note')
+    m2.rt.click(buttonByText(m2.rt, '记到便签')); m2.settle()
+    const emptyLogged = byClass(m2.rt.vnode, 'dsh-sp-textarea')[0].props.value
+    assert(emptyLogged.startsWith('🧾 收工小票 · '), 'log block starts the empty note without leading blank lines: ' + JSON.stringify(emptyLogged.slice(0, 20)))
+    m2.rt.click(buttonByText(m2.rt, '撤销')); m2.settle()
+    assert.strictEqual(byClass(m2.rt.vnode, 'dsh-sp-textarea')[0].props.value, '', 'undo returns the empty note to empty')
+    m2.rt.click(buttonByText(m2.rt, '忽略')); m2.settle()
+    assert.strictEqual(byClass(m2.rt.vnode, 'dsh-sp-receipt').length, 0, 'ignore removes the slip')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.receipt.s2'), undefined, 'ignore clears the slip from storage')
+    m2.rt.unmount()
+
+    // live hand-off: a finished run reaches an already-open scratchpad
+    storage.clear(); hostSync.length = 0
+    const note = mountNote({ sessionId: 's7' })
+    assert.strictEqual(byClass(note.rt.vnode, 'dsh-sp-receipt').length, 0, 'no slip before a run finishes')
+    const card = mountTaskCard({ sessionId: 's7', running: true, snapshot: { legacy: { nodes: [], runningCalls: [], partial: null } } })
+    card.settle()
+    card.state.snapshot = { legacy: { nodes: [
+      { seq: 1, kind: 'assistant', step: 1, blocks: [{ kind: 'text', text: '完成了。' }] },
+      { seq: 2, kind: 'tool-result', name: 'write', args: argsOf({ file_path: 'notes/out.md' }) },
+    ], runningCalls: [], partial: null } }
+    card.state.running = false
+    card.settle(); card.settle()
+    activeReact = note.rt.react; activeReset = note.rt.resetHooks
+    note.settle()
+    const liveSlip = byClass(note.rt.vnode, 'dsh-sp-receipt')[0]
+    assert(liveSlip && liveSlip.props['data-state'] === 'pending', 'slip appears in the open scratchpad without a reload')
+    note.rt.click(buttonByText(note.rt, '记到便签')); note.settle()
+    const liveText = byClass(note.rt.vnode, 'dsh-sp-textarea')[0].props.value
+    for (const piece of ['1 步', '1 次工具调用', '输出约 4 字', '改了 1 个文件：out.md']) assert(liveText.includes(piece), 'live-logged note missing ' + piece + ': ' + liveText)
+    card.rt.unmount(); note.rt.unmount()
+    ok('slip at the top of the scratchpad; 记到便签 appends a work log; 撤销 restores; ×/忽略 dismiss; also works on an empty note and arrives live from a finishing run')
+  }
+
   console.log('\nALL ' + passed + ' CHECKS PASSED')
+  process.exit(0)
 }
 
-main().catch((e) => { console.error('\nFAILED:', e && e.stack || e); process.exitCode = 1 })
+main().catch((e) => { console.error('\nFAILED:', e && e.stack || e); process.exit(1) })

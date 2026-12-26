@@ -1,7 +1,7 @@
 {
   "name": "dsh-sidebar-scratchpad",
-  "version": "0.3.1",
-  "description": "右侧栏草稿纸：每个会话一张便签，随手记录、一键复制或插入输入框 / A lightweight per-session scratchpad tab in the right sidebar for DeepSeek Harness",
+  "version": "0.4.0",
+  "description": "右侧栏草稿纸：每个会话一张便签，带待办清单；可让 DSH 读草稿；任务运行时标题栏有小胶囊、收工后在草稿纸留一张收工小票 / A per-session scratchpad in the right sidebar for DeepSeek Harness, with to-dos, agent-readable notes, a header task capsule and a work slip after each run",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -41,6 +41,9 @@
     "plugin",
     "scratchpad",
     "notes",
+    "todo",
+    "task-capsule",
+    "work-slip",
     "sidebar",
     "sticky-notes"
   ],

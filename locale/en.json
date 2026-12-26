@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Scratchpad",
-    "description": "A per-session scratchpad tab in the right sidebar for notes, outlines and to-dos. Notes autosave to this browser only and never enter the conversation; copy or insert them into the composer draft. A header switch auto-pastes new page errors into the draft.",
+    "description": "Right-sidebar per-session scratchpad with notes, tickable to-dos and DSH-readable drafts. A header capsule shows live progress and opens a popover; a work slip after each run logs files, commands and errors to the note. Auto-pastes page errors.",
     "detail": "docs/DETAIL.md"
   }
 }
