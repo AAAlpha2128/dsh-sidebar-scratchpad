@@ -36,6 +36,7 @@ class El {
     return node
   }
   getAttribute(name) { return name in this.attrs ? String(this.attrs[name]) : null }
+  setAttribute(name, value) { this.attrs[name] = String(value) }
   get tagName() { return String(this.tag).toUpperCase() }
   get textContent() { let out = ''; for (const c of this.children) out += c.textContent; return out }
   get isConnected() { let p = this; while (p) { if (p === document.body) return true; p = p.parentNode } return false }
@@ -197,6 +198,7 @@ const reactDelegating = {
   useCallback(fn) { return fn },
 }
 const hostSync = []
+const clipboardWrites = []
 const windowObj = {
   __ModuleLoader__: { load(def) { registered = def } },
   innerWidth: 1280,
@@ -213,6 +215,11 @@ const windowObj = {
 const sandbox = {
   window: windowObj,
   document,
+  navigator: {
+    clipboard: {
+      writeText(text) { clipboardWrites.push(String(text)); return Promise.resolve() },
+    },
+  },
   MutationObserver: FakeMutationObserver,
   setTimeout, clearTimeout, setInterval, clearInterval,
   console, WeakSet, Promise,
@@ -1071,7 +1078,8 @@ async function main() {
     let slipEl = byClass(rt.vnode, 'dsh-sp-receipt')[0]
     assert(slipEl && slipEl.props['data-state'] === 'pending', 'pending slip shown at the top of the scratchpad')
     const cardV = byClass(rt.vnode, 'dsh-sp-card')[0]
-    assert(cardV.props.children[0] && typeof cardV.props.children[0].props.onLog === 'function', 'slip is rendered above the editor inside the sheet')
+    const firstCardChild = cardV.props.children.filter(Boolean)[0]
+    assert(firstCardChild && typeof firstCardChild.props.onLog === 'function', 'slip is rendered above the editor inside the sheet')
     let text = vtext(slipEl)
     for (const piece of ['收工小票', '6 分 12 秒', '18 步', '24 次工具调用', '输出约 512 字', '读了 2 个文件', 'app.js、README.md', '改了 2 个文件', 'report.md、data.csv', '运行了 2 条命令', '查了 2 次资料', '搜索了 3 次', '其他工具 1 次', '报错 1 次']) {
       assert(text.includes(piece), 'slip text missing ' + piece + ' in: ' + text)
@@ -1151,6 +1159,223 @@ async function main() {
     for (const piece of ['1 步', '1 次工具调用', '输出约 4 字', '改了 1 个文件：out.md']) assert(liveText.includes(piece), 'live-logged note missing ' + piece + ': ' + liveText)
     card.rt.unmount(); note.rt.unmount()
     ok('slip at the top of the scratchpad; 记到便签 appends a work log; 撤销 restores; ×/忽略 dismiss; also works on an empty note and arrives live from a finishing run')
+  }
+
+  section('handoff note: build from open to-dos + slip + note, copy, insert, remember, bring into the next session')
+  {
+    const byAttr = (v, attr) => find(v, (n) => n.props && attr in n.props)[0]
+    storage.clear(); hostSync.length = 0; clipboardWrites.length = 0
+    winListeners.keydown = []
+
+    // nothing to hand over yet: the strip is shown but disabled
+    let m = mountNote({ sessionId: 'h1' })
+    let strip = byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0]
+    assert(strip && strip.props.disabled === true, 'handoff strip disabled on an empty note')
+    assert(vtext(strip).includes(tZh('handoffButton')) && vtext(strip).includes(tZh('handoffEmpty')), 'empty strip label')
+    m.rt.click(strip); m.settle()
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho').length, 0, 'clicking a disabled strip opens nothing')
+    m.rt.unmount()
+
+    // full content: mixed to-dos + a work slip + a multi-line note, plus an existing draft
+    const endedAt = new Date(2026, 11, 25, 22, 31).getTime()
+    const receipt = { v: 1, sessionId: 'h2', startedAt: endedAt - 372000, endedAt, durationMs: 372000, steps: 18, calls: 24, chars: 512, errors: 1, readFiles: ['app.js', 'README.md'], changedFiles: ['report.md', 'data.csv'], commands: ['npm test', 'npm run build'], web: 2, searches: 3, other: 1, appendedAt: 0, appendedText: '', beforeText: '' }
+    const noteText = '周五前：\n· 写周报\n· 给客户回邮件\n\n灵感：便签能不能导出成 Markdown？'
+    storage.set('dsh-scratchpad.v1.h2', JSON.stringify({ text: noteText, updatedAt: 1700000000000, todos: [
+      { id: 'a', text: '写周报', done: true },
+      { id: 'b', text: '给客户回邮件', done: false },
+      { id: 'c', text: '整理数据', done: false },
+    ] }))
+    storage.set('dsh-scratchpad.v1.receipt.h2', JSON.stringify(receipt))
+    m = mountNote({ sessionId: 'h2', draft: '已有一行草稿' })
+    m.settle()
+    strip = byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0]
+    assert(strip && strip.props.disabled === false, 'handoff strip enabled when there is a note / to-dos / slip')
+    assert(vtext(strip).includes(tZh('handoffButton')) && vtext(strip).includes(tZh('handoffSub')), 'strip label and sub-line')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.last-handoff'), undefined, 'nothing remembered before the handoff is opened')
+
+    m.rt.click(strip); m.settle()
+    const portal = find(m.rt.vnode, (n) => n.type === 'portal')[0]
+    const dialog = byClass(m.rt.vnode, 'dsh-sp-ho')[0]
+    assert(portal && portal.props.container === document.body, 'dialog is portaled to document.body')
+    assert(dialog && dialog.props.role === 'dialog' && dialog.props['aria-modal'] === 'true' && dialog.props['aria-label'] === tZh('handoffTitle'), 'dialog a11y attributes')
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho-backdrop')[0].props['data-dsh-scratchpad-handoff'], 'current', 'backdrop marks a current handoff')
+    const preview = byClass(m.rt.vnode, 'dsh-sp-ho-preview')[0]
+    const handoffText = vtext(preview)
+    assert(handoffText.startsWith('【交接单 · 请接手】\n\n' + tZh('handoffIntro') + '\n\n'), 'handoff opens with heading and intro: ' + JSON.stringify(handoffText.slice(0, 60)))
+    assert(handoffText.includes('## 现在要做（未完成的待办）\n\n1. 给客户回邮件\n2. 整理数据\n（已完成 1/3 项）'), 'to-do section lists open items in order and notes the done count: ' + JSON.stringify(handoffText.slice(0, 260)))
+    const todoSection = handoffText.split('## 上次做到哪')[0]
+    assert(todoSection.includes('给客户回邮件') && !todoSection.includes('写周报') && !todoSection.includes('1. 3.'), 'done to-dos are not listed as open work')
+    assert(handoffText.includes('## 上次做到哪（最近一轮收工）\n\n🧾 收工小票 · '), 'work-slip section with the logged slip block')
+    for (const piece of ['用时 6 分 12 秒', '18 步', '24 次工具调用', '输出约 512 字', '读了 2 个文件：app.js、README.md', '改了 2 个文件：report.md、data.csv', '运行了 2 条命令', '报错 1 次']) {
+      assert(handoffText.includes(piece), 'handoff slip missing ' + piece)
+    }
+    assert(handoffText.includes('## 背景与备注（便签原文）\n\n' + noteText + '\n\n---\n' + tZh('handoffOutro')), 'note section keeps line breaks and ends with the outro')
+    assert(handoffText.indexOf('## 现在要做') < handoffText.indexOf('## 上次做到哪') && handoffText.indexOf('## 上次做到哪') < handoffText.indexOf('## 背景与备注'), 'section order: open to-dos → work slip → note')
+
+    const remembered = JSON.parse(storage.get('dsh-scratchpad.v1.last-handoff'))
+    assert(remembered.text === handoffText && remembered.fromSessionId === 'h2' && remembered.savedAt > 0, 'opening the handoff remembers it as the last handoff')
+
+    // copy
+    let copyBtn = byAttr(m.rt.vnode, 'data-dsh-scratchpad-handoff-copy')
+    m.rt.click(copyBtn)
+    await sleep(0)
+    m.settle()
+    assert.strictEqual(clipboardWrites.length, 1, 'clipboard.writeText called once')
+    assert.strictEqual(clipboardWrites[0], handoffText, 'clipboard receives the exact handoff text')
+    copyBtn = byAttr(m.rt.vnode, 'data-dsh-scratchpad-handoff-copy')
+    assert(vtext(copyBtn).includes(tZh('copied')) && copyBtn.props['aria-label'] === tZh('handoffCopied'), 'copy button flashes 已复制')
+
+    // insert: existing draft is kept, handoff appended with a blank line
+    let insertBtn = byAttr(m.rt.vnode, 'data-dsh-scratchpad-handoff-insert')
+    assert(insertBtn && insertBtn.props.disabled !== true, 'insert button enabled')
+    m.rt.click(insertBtn); m.settle()
+    assert.strictEqual(m.store.draft, '已有一行草稿\n\n' + handoffText, 'handoff appended after the existing composer draft')
+    insertBtn = byAttr(m.rt.vnode, 'data-dsh-scratchpad-handoff-insert')
+    assert(vtext(insertBtn).includes(tZh('inserted')) && insertBtn.props['aria-label'] === tZh('handoffInserted'), 'insert button flashes 已插入输入框')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.last-handoff') !== undefined, true, 'a current handoff stays remembered for the next session')
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho').length, 1, 'dialog stays open after inserting')
+
+    // Esc closes and removes the key listener
+    assert(winListeners.keydown.length === 1, 'one Esc listener while the dialog is open')
+    for (const fn of winListeners.keydown.slice()) fn(keyEvent('Escape'))
+    m.settle()
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho').length, 0, 'Esc closes the dialog')
+    assert.strictEqual(winListeners.keydown.length, 0, 'Esc listener removed after closing')
+
+    // reopen: backdrop click closes only when the click is on the backdrop itself
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0]); m.settle()
+    let backdrop = byClass(m.rt.vnode, 'dsh-sp-ho-backdrop')[0]
+    backdrop.props.onClick({ target: {}, currentTarget: backdrop })
+    m.settle()
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho').length, 1, 'clicking inside the dialog does not close it')
+    backdrop = byClass(m.rt.vnode, 'dsh-sp-ho-backdrop')[0]
+    backdrop.props.onClick({ target: backdrop, currentTarget: backdrop })
+    m.settle()
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho').length, 0, 'clicking the backdrop closes the dialog')
+
+    // the × button closes too
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0]); m.settle()
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-ho-x')[0]); m.settle()
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-ho').length, 0, '× closes the dialog')
+    m.rt.unmount()
+    assert.strictEqual(winListeners.keydown.length, 0, 'no key listener left behind')
+
+    // next new session: the remembered handoff is offered, can be viewed and brought in
+    storage.set('dsh-scratchpad.v1.last-handoff', JSON.stringify({ text: handoffText, fromSessionId: 'h2', savedAt: Date.now() }))
+    let n = mountNote({ sessionId: 'h3' })
+    n.settle()
+    let resume = byClass(n.rt.vnode, 'dsh-sp-resume')[0]
+    assert(resume && resume.props['data-dsh-scratchpad-handoff-resume'] === 'h2', 'new empty session shows the resume banner')
+    assert(vtext(resume).includes(tZh('handoffResumeTitle')) && vtext(resume).includes(tZh('handoffResumeSub')), 'resume banner copy')
+    n.rt.click(byClass(n.rt.vnode, 'dsh-sp-resume-use')[0]); n.settle()
+    assert.strictEqual(byClass(n.rt.vnode, 'dsh-sp-ho-backdrop')[0].props['data-dsh-scratchpad-handoff'], 'saved', 'dialog shows the saved handoff')
+    assert.strictEqual(vtext(byClass(n.rt.vnode, 'dsh-sp-ho-preview')[0]), handoffText, 'saved handoff preview text matches what was remembered')
+    assert(vtext(byClass(n.rt.vnode, 'dsh-sp-ho-sub')[0]).includes(tZh('handoffFromSaved')), 'subtitle marks it as from the previous session')
+    let savedInsert = byAttr(n.rt.vnode, 'data-dsh-scratchpad-handoff-insert')
+    n.rt.click(savedInsert); n.settle()
+    assert.strictEqual(n.store.draft, handoffText, 'saved handoff inserted into an empty composer without a leading blank line')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.last-handoff'), undefined, 'saved handoff cleared once it has been brought in')
+    n.rt.click(byClass(n.rt.vnode, 'dsh-sp-ho-x')[0]); n.settle()
+    assert.strictEqual(byClass(n.rt.vnode, 'dsh-sp-ho').length, 0, 'dialog closed')
+    assert.strictEqual(byClass(n.rt.vnode, 'dsh-sp-resume').length, 0, 'resume banner is gone after bringing it in')
+    n.rt.unmount()
+
+    // dismiss: the × on the banner forgets the handoff
+    storage.set('dsh-scratchpad.v1.last-handoff', JSON.stringify({ text: handoffText, fromSessionId: 'h2', savedAt: Date.now() }))
+    n = mountNote({ sessionId: 'h4' }); n.settle()
+    assert(byClass(n.rt.vnode, 'dsh-sp-resume').length === 1, 'banner shown again for another new session')
+    n.rt.click(byClass(n.rt.vnode, 'dsh-sp-resume-x')[0]); n.settle()
+    assert.strictEqual(byClass(n.rt.vnode, 'dsh-sp-resume').length, 0, 'dismissing hides the banner')
+    assert.strictEqual(storage.get('dsh-scratchpad.v1.last-handoff'), undefined, 'dismissing forgets the saved handoff')
+    n.rt.unmount()
+
+    // a session that already has its own content or to-dos is not interrupted by the banner
+    storage.set('dsh-scratchpad.v1.last-handoff', JSON.stringify({ text: handoffText, fromSessionId: 'h2', savedAt: Date.now() }))
+    storage.set('dsh-scratchpad.v1.h6', JSON.stringify({ text: '我自己的便签', updatedAt: 1, todos: [] }))
+    n = mountNote({ sessionId: 'h6' }); n.settle()
+    assert.strictEqual(byClass(n.rt.vnode, 'dsh-sp-resume').length, 0, 'no resume banner when the note already has text')
+    n.rt.click(byClass(n.rt.vnode, 'dsh-sp-handoff-btn')[0]); n.settle()
+    const currentPreview = vtext(byClass(n.rt.vnode, 'dsh-sp-ho-preview')[0])
+    assert(currentPreview.includes('我自己的便签') && !currentPreview.includes('给客户回邮件'), 'opening in a non-empty session builds from the current note, not the saved handoff')
+    assert(vtext(byClass(n.rt.vnode, 'dsh-sp-ho-sub')[0]).includes(tZh('handoffDialogSub')), 'current handoff uses the normal subtitle')
+    n.rt.click(byClass(n.rt.vnode, 'dsh-sp-ho-x')[0]); n.settle()
+    const savedAfter = JSON.parse(storage.get('dsh-scratchpad.v1.last-handoff'))
+    assert(savedAfter.text.includes('我自己的便签') && savedAfter.fromSessionId === 'h6', 'opening a current handoff refreshes the remembered handoff')
+    n.rt.unmount()
+
+    ok('handoff: disabled when empty; builds to-dos → slip → note; copy/insert; remembered; next session banner, view, bring in, dismiss; ignored when the new session already has content')
+  }
+
+  section('handoff note: edge cases (all done, logged slip dedupe, long note, empty slip)')
+  {
+    const byAttr = (v, attr) => find(v, (n) => n.props && attr in n.props)[0]
+    storage.clear()
+
+    // all to-dos done, no slip: the to-do section says so and lists nothing as open
+    storage.set('dsh-scratchpad.v1.h5', JSON.stringify({ text: '', updatedAt: 1, todos: [{ id: 'x', text: '收尾', done: true }, { id: 'y', text: '发版', done: true }] }))
+    let m = mountNote({ sessionId: 'h5' }); m.settle()
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0]); m.settle()
+    let text = vtext(byClass(m.rt.vnode, 'dsh-sp-ho-preview')[0])
+    assert(text.includes('## 现在要做（未完成的待办）\n\n待办已全部完成（共 2 项）。'), 'all-done to-do section: ' + JSON.stringify(text))
+    assert(!text.includes('上次做到哪') && !text.includes('背景与备注'), 'no slip and no note sections when neither has content')
+    assert(text.endsWith('---\n' + tZh('handoffOutro')), 'outro kept when there is no note')
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-ho-x')[0]); m.settle(); m.rt.unmount()
+
+    // a slip already logged into the note appears once (in the slip section), not twice
+    storage.clear()
+    const endedAt = new Date(2026, 11, 25, 22, 31).getTime()
+    const slip = { v: 1, sessionId: 'h7', startedAt: endedAt - 372000, endedAt, durationMs: 372000, steps: 18, calls: 24, chars: 512, errors: 1, readFiles: ['app.js'], changedFiles: ['report.md'], commands: ['npm test'], web: 0, searches: 0, other: 0, appendedAt: 0, appendedText: '', beforeText: '' }
+    // build the exact log block through a first mount + 记到便签, then remount
+    storage.set('dsh-scratchpad.v1.h7', JSON.stringify({ text: '开头一段', updatedAt: 1, todos: [{ id: 'z', text: '下一步', done: false }] }))
+    storage.set('dsh-scratchpad.v1.receipt.h7', JSON.stringify(slip))
+    let first = mountNote({ sessionId: 'h7' }); first.settle()
+    first.rt.click(buttonByText(first.rt, '记到便签')); first.settle()
+    first.rt.unmount()
+    storage.delete('dsh-scratchpad.v1.last-handoff')
+    let second = mountNote({ sessionId: 'h7' }); second.settle()
+    second.rt.click(byClass(second.rt.vnode, 'dsh-sp-handoff-btn')[0]); second.settle()
+    text = vtext(byClass(second.rt.vnode, 'dsh-sp-ho-preview')[0])
+    const slipHeadCount = text.split('🧾 收工小票 · ').length - 1
+    assert.strictEqual(slipHeadCount, 1, 'a slip that was logged into the note appears only once in the handoff')
+    assert(text.includes('## 上次做到哪（最近一轮收工）\n\n🧾 收工小票 · '), 'slip section still present')
+    assert(text.includes('## 背景与备注（便签原文）\n\n开头一段'), 'note section keeps the user text and drops the logged slip copy')
+    second.rt.click(byClass(second.rt.vnode, 'dsh-sp-ho-x')[0]); second.settle(); second.rt.unmount()
+
+    // a very long note is trimmed in the handoff, keeping its beginning; a long to-do stays whole
+    storage.clear()
+    const longNote = '长便签开头 ' + '很长的内容。'.repeat(1300) + ' 结尾标记'
+    assert(longNote.length > 7000, 'fixture is longer than the handoff note cap')
+    storage.set('dsh-scratchpad.v1.h8', JSON.stringify({ text: longNote, updatedAt: 1, todos: [{ id: 'l', text: '最后一项', done: false }] }))
+    m = mountNote({ sessionId: 'h8' }); m.settle()
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0]); m.settle()
+    text = vtext(byClass(m.rt.vnode, 'dsh-sp-ho-preview')[0])
+    assert(text.includes('长便签开头'), 'truncated note keeps its beginning')
+    assert(!text.includes('结尾标记'), 'note tail beyond the cap is dropped')
+    assert(text.includes('1. 最后一项'), 'open to-do survives long-note trimming')
+    const notePart = text.split('## 背景与备注（便签原文）\n\n')[1]
+    assert(notePart && notePart.endsWith('…\n\n---\n' + tZh('handoffOutro')), 'trimmed note ends with an ellipsis before the outro')
+    assert(notePart.length < 6300, 'trimmed note section is bounded: ' + notePart.length)
+    m.rt.unmount()
+
+    // an empty slip (all counters zero) does not count as content: no slip section, banner still offered
+    storage.clear()
+    const emptySlip = { v: 1, sessionId: 'h9', startedAt: endedAt - 1000, endedAt, durationMs: 1000, steps: 0, calls: 0, chars: 0, errors: 0, readFiles: [], changedFiles: [], commands: [], web: 0, searches: 0, other: 0, appendedAt: 0, appendedText: '', beforeText: '' }
+    storage.set('dsh-scratchpad.v1.receipt.h9', JSON.stringify(emptySlip))
+    storage.set('dsh-scratchpad.v1.last-handoff', JSON.stringify({ text: '旧交接单', fromSessionId: 'h2', savedAt: 1 }))
+    m = mountNote({ sessionId: 'h9' }); m.settle()
+    assert(byClass(m.rt.vnode, 'dsh-sp-resume').length === 1, 'an empty slip does not hide the resume banner')
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-handoff-btn')[0].props.disabled, true, 'an empty slip alone does not enable the handoff strip')
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-resume-use')[0]); m.settle()
+    assert.strictEqual(vtext(byClass(m.rt.vnode, 'dsh-sp-ho-preview')[0]), '旧交接单', 'saved handoff renders as-is')
+    m.rt.click(byClass(m.rt.vnode, 'dsh-sp-ho-x')[0]); m.settle(); m.rt.unmount()
+
+    // corrupted remember slot is ignored
+    storage.clear()
+    storage.set('dsh-scratchpad.v1.last-handoff', '{not json')
+    m = mountNote({ sessionId: 'h10' }); m.settle()
+    assert.strictEqual(byClass(m.rt.vnode, 'dsh-sp-resume').length, 0, 'corrupt remembered handoff is ignored')
+    m.rt.unmount()
+    ok('handoff edge cases: all-done copy, logged-slip dedupe, long-note trim, empty slip ignored, corrupt remember slot ignored')
   }
 
   console.log('\nALL ' + passed + ' CHECKS PASSED')

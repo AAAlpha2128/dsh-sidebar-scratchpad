@@ -1,1 +1,1 @@
-![A scratchpad note docked in the right sidebar, with its text ready to copy or insert into the composer](preview.svg)
+![Scratchpad docked in the right sidebar: a note, ticked to-dos, a work slip from the last run, a handoff strip, and a task capsule in the header](preview.svg)

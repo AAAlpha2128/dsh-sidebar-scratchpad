@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Scratchpad",
-    "description": "Right-sidebar per-session scratchpad with notes, tickable to-dos and DSH-readable drafts. A header capsule shows live progress and opens a popover; a work slip after each run logs files, commands and errors to the note. Auto-pastes page errors.",
+    "description": "Right-sidebar per-session scratchpad with notes, tickable to-dos and DSH-readable drafts. A header capsule shows live progress, a work slip logs each run, and a handoff note carries open work to your next session. Auto-pastes page errors.",
     "detail": "docs/DETAIL.md"
   }
 }
