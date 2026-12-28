@@ -68,7 +68,16 @@ for (const dep of pkg.dsh?.client?.inject ?? []) {
 
 // engines
 if (typeof pkg.engines?.dsh !== 'string') fail('package.json: "engines.dsh" is missing (it alone decides DSH compatibility)')
-else pass(`engines.dsh = ${pkg.engines.dsh}`)
+else {
+  pass(`engines.dsh = ${pkg.engines.dsh}`)
+  // DSH's gate uses semver.satisfies(version, range, { includePrerelease: true }).
+  // A caret on 0.x (e.g. ^0.3.0-rc.3) stops at the next minor, so it would reject DSH 0.4.
+  if (/^(?:\^|~)0\.3/.test(pkg.engines.dsh.trim()) || pkg.engines.dsh.trim() === '0.3.x') {
+    fail(`package.json: "engines.dsh" (${pkg.engines.dsh}) only covers 0.3.x — use a range that also admits 0.4.x (currently ">=0.3.0-rc.3 <0.5.0-0")`)
+  } else if (pkg.engines.dsh.trim() !== '>=0.3.0-rc.3 <0.5.0-0') {
+    warn(`package.json: "engines.dsh" is ${pkg.engines.dsh} — re-check it covers every DSH line the client snapshot adapter supports (0.3.x and 0.4.x)`)
+  }
+}
 if (pkg.engines?.node && !/^>=?\s*\d+/.test(pkg.engines.node)) warn('package.json: unusual engines.node range')
 
 // exports

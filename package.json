@@ -1,6 +1,6 @@
 {
   "name": "dsh-sidebar-scratchpad",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "右侧栏草稿纸：每会话一张便签，带待办，可让 DSH 读草稿；任务运行时标题栏有小胶囊，收工后留一张收工小票；还能生成交接单，把进展带到下一个会话 / Per-session scratchpad in the right sidebar for DeepSeek Harness: to-dos, agent-readable notes, a header task capsule, a work slip after each run and a handoff note for your next session",
   "type": "module",
   "main": "./index.js",
@@ -60,7 +60,7 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "^0.3.0-rc.3"
+    "dsh": ">=0.3.0-rc.3 <0.5.0-0"
   },
   "dsh": {
     "bundle": {

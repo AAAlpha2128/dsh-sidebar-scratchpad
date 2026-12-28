@@ -1378,6 +1378,109 @@ async function main() {
     ok('handoff edge cases: all-done copy, logged-slip dedupe, long-note trim, empty slip ignored, corrupt remember slot ignored')
   }
 
+  section('chat snapshot compatibility: 0.3.x legacy shape and 0.4.x keyed nodes')
+  {
+    const compat = exportsObj.__compat
+    assert(compat && typeof compat.adaptChatSnapshot === 'function', 'compat adapter exposed for tests')
+    assert.strictEqual(compat.adaptChatSnapshot(null), null, 'null snapshot stays null')
+    const oldLegacy = { nodes: [], runningCalls: [], partial: null }
+    assert.strictEqual(compat.adaptChatSnapshot({ legacy: oldLegacy }), oldLegacy, 'legacy snapshots pass through untouched')
+    const bare = { nodes: [], runningCalls: [], partial: null }
+    assert.strictEqual(compat.adaptChatSnapshot(bare), bare, 'legacy-like bare snapshots pass through')
+    // 0.4.0-rc.1 ChatSnapshot: no `legacy`; nodes is a keyed store whose
+    // `values()` yields every materialised row (hidden ones included, unordered).
+    const storeOf = (list) => {
+      const map = new Map(list.map((n) => [n.kind + ':' + n.anchorSeq, n]))
+      return { get(key) { return map.get(key) }, values() { return map.values() } }
+    }
+    const newShape = (list) => ({
+      order: list.map((n) => n.kind + ':' + n.anchorSeq),
+      nodes: storeOf(list),
+      locations: {},
+      navigation: {},
+      timeline: {},
+    })
+
+    storage.clear(); hostSync.length = 0
+    const beforeNode = {
+      kind: 'assistant-step', anchorSeq: 5, visibility: 'visible',
+      data: { status: 'settled', turn: 1, step: 1, blocks: [{ kind: 'text', text: '旧的' }], finalNode: { kind: 'assistant', seq: 5, step: 1, blocks: [{ kind: 'text', text: '上一轮旧回答' }] } },
+    }
+    const initial = newShape([beforeNode])
+    const { rt, state, settle } = mountTaskCard({ running: true, snapshot: initial })
+    settle()
+
+    // ---- live: streaming assistant-step + preparing/started tool heads
+    const runningNodes = [
+      { kind: 'user', anchorSeq: 9, visibility: 'visible', data: {} },
+      { kind: 'assistant-step', anchorSeq: 10, visibility: 'visible', data: { status: 'running', turn: 2, step: 2, blocks: [{ kind: 'text', text: '好的，我来处理。' }, { kind: 'tool', name: 'web_search' }] } },
+      { kind: 'tool-call', anchorSeq: 11, visibility: 'visible', data: { root: { phase: 'preparing', callId: 'c1', name: 'read', turn: 2, step: 2, time: 1, subCalls: [], args: {} } } },
+      { kind: 'tool-call', anchorSeq: 12, visibility: 'visible', data: { root: { phase: 'start', callId: 'c2', name: 'web_search', turn: 2, step: 2, time: 2, subCalls: [], args: {}, argsRaw: '{"query":"x"}' } } },
+      { kind: 'tool-call', anchorSeq: 13, visibility: 'hidden', data: { root: { phase: 'start', callId: 'c3', name: 'read', turn: 2, step: 2, time: 3, subCalls: [], args: {}, argsRaw: '{}' } } },
+      { kind: 'assistant-step', anchorSeq: 20, visibility: 'hidden', data: { status: 'running', turn: 2, step: 3, blocks: [{ kind: 'text', text: '隐藏的流式内容' }] } },
+      { kind: 'turn-tail', anchorSeq: 14, visibility: 'visible', data: { turn: 2 } },
+      beforeNode,
+    ]
+    const runningSnap = newShape(runningNodes)
+    state.snapshot = runningSnap; settle()
+    const adaptedRunning = compat.adaptChatSnapshot(runningSnap)
+    assert.strictEqual(compat.adaptChatSnapshot(runningSnap), adaptedRunning, 'adapter result cached per snapshot object (selector stays reference-stable)')
+    assert.strictEqual(adaptedRunning.nodes.length, 1, 'running snapshot: only durable prior nodes in nodes[]')
+    assert.strictEqual(adaptedRunning.nodes[0].seq, 5, 'prior assistant node kept')
+    assert.strictEqual(adaptedRunning.runningCalls.length, 2, 'two visible running tool heads; hidden one ignored')
+    assert.deepStrictEqual(Array.from(adaptedRunning.runningCalls, (c) => c.name), ['read', 'web_search'], 'running calls follow the store order')
+    assert(adaptedRunning.partial && adaptedRunning.partial.step === 2, 'visible streaming step picked (hidden one ignored)')
+    assert.strictEqual(adaptedRunning.partial.blocks[0].text, '好的，我来处理。', 'streaming text preserved')
+    const live = compat.collectRun(adaptedRunning, 5, true)
+    assert.deepStrictEqual(
+      { steps: live.steps, calls: live.calls, chars: live.chars, errors: live.errors },
+      { steps: 1, calls: 2, chars: 8, errors: 0 },
+      'live stats from keyed snapshot: ' + JSON.stringify({ steps: live.steps, calls: live.calls, chars: live.chars, errors: live.errors })
+    )
+    rt.click(dockCapsule(rt)); settle()
+    let pop = dockPop(rt)
+    assert(pop, 'popover opens on a keyed snapshot')
+    assert.deepStrictEqual(
+      byClass(pop, 'dsh-sp-pop-stat').map((n) => vtext(byClass(n, 'dsh-sp-pop-stat-v')[0])),
+      ['00:00', '1', '2', '8'],
+      'popover tiles read the keyed snapshot'
+    )
+
+    // ---- settled: durable assistant/tool/turn-error rows; hidden rows and subcalls
+    const patch = '*** Begin Patch\n*** Update File: docs/a.md\n@@\n-old\n+new\n*** Add File: docs/b.md\n+hello\n*** End Patch'
+    const finalNodes = [
+      { kind: 'turn-error', anchorSeq: 17, visibility: 'visible', data: { seq: 17, time: 9, turn: 2, step: 2, message: 'boom', code: 'AUTH' } },
+      { kind: 'tool-call', anchorSeq: 16, visibility: 'visible', data: { root: { kind: 'tool-result', seq: 16, time: 8, callId: 'c6', name: 'pwsh', args: argsOf({ command: 'npm test' }), call: { name: 'pwsh', argsRaw: '{"command":"npm test"}' }, callTime: 1, content: [], isError: false, subCalls: [] } } },
+      { kind: 'assistant-step', anchorSeq: 12, visibility: 'visible', data: { status: 'settled', turn: 2, step: 2, blocks: [{ kind: 'text', text: '读完了，开始改。' }], finalNode: { kind: 'assistant', seq: 12, step: 2, blocks: [{ kind: 'text', text: '读完了，开始改。' }] } } },
+      { kind: 'tool-call', anchorSeq: 13, visibility: 'visible', data: { root: { kind: 'tool-result', seq: 13, time: 4, callId: 'c1', name: 'read', args: argsOf({ file_path: 'C:\\repo\\src\\app.js' }), call: { name: 'read', argsRaw: '{"file_path":"C:\\\\repo\\\\src\\\\app.js"}' }, callTime: 2, content: [], isError: false, subCalls: [{ phase: 'start', callId: 'sub1', name: 'grep', turn: 2, step: 2, time: 2, subCalls: [], args: {}, argsRaw: '{}' }] } } },
+      { kind: 'tool-call', anchorSeq: 14, visibility: 'visible', data: { root: { kind: 'tool-result', seq: 14, time: 5, callId: 'c4', name: 'web_fetch', args: argsOf({ url: 'https://example.com' }), call: { name: 'web_fetch', argsRaw: '{"url":"https://example.com"}' }, callTime: 3, content: [], isError: true, subCalls: [] } } },
+      { kind: 'tool-call', anchorSeq: 15, visibility: 'visible', data: { root: { kind: 'tool-result', seq: 15, time: 6, callId: 'c5', name: 'apply_patch', args: argsOf({ input: patch }), call: { name: 'apply_patch', argsRaw: JSON.stringify({ input: patch }) }, callTime: 4, content: [], isError: false, subCalls: [] } } },
+      { kind: 'tool-call', anchorSeq: 18, visibility: 'hidden', data: { root: { kind: 'tool-result', seq: 18, time: 10, callId: 'c7', name: 'read', args: argsOf({ file_path: 'hidden.js' }), call: null, callTime: 5, content: [], isError: false, subCalls: [] } } },
+      { kind: 'assistant-step', anchorSeq: 19, visibility: 'hidden', data: { status: 'settled', turn: 2, step: 3, blocks: [{ kind: 'text', text: '隐藏的收尾' }], finalNode: { kind: 'assistant', seq: 19, step: 3, blocks: [{ kind: 'text', text: '隐藏的收尾' }] } } },
+      beforeNode,
+    ]
+    const finalSnap = newShape(finalNodes)
+    state.snapshot = finalSnap
+    state.running = false
+    settle(); settle()
+    const adaptedFinal = compat.adaptChatSnapshot(finalSnap)
+    assert.deepStrictEqual(Array.from(adaptedFinal.nodes, (n) => n.seq), [5, 12, 13, 14, 15, 16, 17, 19], 'adapted nodes sorted by seq; hidden settled assistant kept, hidden tool ignored')
+    assert.strictEqual(adaptedFinal.runningCalls.length, 0, 'no running calls once settled')
+    assert.strictEqual(adaptedFinal.partial, null, 'no partial once settled')
+    const stored = JSON.parse(storage.get('dsh-scratchpad.v1.receipt.s1'))
+    assert(stored, 'work slip written for the keyed-snapshot run')
+    assert.deepStrictEqual(
+      { steps: stored.steps, calls: stored.calls, chars: stored.chars, errors: stored.errors, readFiles: stored.readFiles, changedFiles: stored.changedFiles, commands: stored.commands, web: stored.web, searches: stored.searches, other: stored.other },
+      { steps: 2, calls: 4, chars: 13, errors: 2, readFiles: ['app.js'], changedFiles: ['a.md', 'b.md'], commands: ['npm test'], web: 1, searches: 0, other: 0 },
+      'receipt counters from keyed snapshot: ' + JSON.stringify(stored)
+    )
+    assert(stored.readFiles.indexOf('hidden.js') < 0, 'hidden tool result does not enter the slip')
+    assert(dockCapsule(rt) && dockCapsule(rt).props['data-dsh-scratchpad-task-dock'] === 'done', 'done capsule shown after the keyed-snapshot run')
+    assert.strictEqual(byClass(rt.vnode, 'dsh-sp-pop').length, 0, 'popover closed after the run')
+    rt.unmount()
+    ok('0.4.x keyed snapshot: adapter (running partial + preparing/started calls + settled rows + hidden rules + caching) and end-to-end work slip match the legacy shape')
+  }
+
   console.log('\nALL ' + passed + ' CHECKS PASSED')
   process.exit(0)
 }
